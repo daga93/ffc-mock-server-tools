@@ -357,7 +357,9 @@ class State:
             "carrier_service_id": 301,
             "expected_delivery_date": in_days(7),
         })
-        if not any(ln["quantity_packed"] for ln in order["lines"]):
+        # Packs everything, unless line_quantities said what was packed. A 0 set
+        # there stays: FFC never reports a kit line as packed.
+        if not order.get("packed_set") and not any(ln["quantity_packed"] for ln in order["lines"]):
             for ln in order["lines"]:
                 ln["quantity_packed"] = ln["quantity"]
         if not order["packages"]:

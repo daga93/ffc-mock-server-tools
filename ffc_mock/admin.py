@@ -118,6 +118,7 @@ def patch_order(order_id: int, patch: OrderPatch):
         line = state.line_by_id(line_id)
         if line:
             line["quantity_packed"] = quantity
+            order["packed_set"] = True
     for line_id, batches in (patch.line_batches or {}).items():
         line = state.line_by_id(line_id)
         if line:
