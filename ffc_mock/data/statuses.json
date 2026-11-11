@@ -1,0 +1,302 @@
+[
+  {
+    "id": 7001,
+    "code": "SO-BO",
+    "description": "Back Order",
+    "short_description": "Back Orders"
+  },
+  {
+    "id": 7002,
+    "code": "SO-C",
+    "description": "Cancelled",
+    "short_description": "Cancelled"
+  },
+  {
+    "id": 7003,
+    "code": "SO-D",
+    "description": "Dispatched",
+    "short_description": "Dispatched"
+  },
+  {
+    "id": 7004,
+    "code": "SO-DI",
+    "description": "Dispatch Issue",
+    "short_description": "Dispatch Issue"
+  },
+  {
+    "id": 7005,
+    "code": "SO-HO",
+    "description": "Held Order",
+    "short_description": "Held Order"
+  },
+  {
+    "id": 7006,
+    "code": "SO-OP",
+    "description": "Order Pending",
+    "short_description": "Pending"
+  },
+  {
+    "id": 7007,
+    "code": "SO-P",
+    "description": "Packed",
+    "short_description": "Packed"
+  },
+  {
+    "id": 7008,
+    "code": "SO-PCK",
+    "description": "Picking",
+    "short_description": "Picking"
+  },
+  {
+    "id": 7009,
+    "code": "IT-D",
+    "description": "Draft",
+    "short_description": "Draft"
+  },
+  {
+    "id": 7010,
+    "code": "IT-IIT",
+    "description": "Initial Inventory Transfer",
+    "short_description": "Initial Transfer"
+  },
+  {
+    "id": 7011,
+    "code": "IT-ATRC",
+    "description": "Awaiting Transfer Confirmation",
+    "short_description": "Awaiting Confirmation"
+  },
+  {
+    "id": 7012,
+    "code": "IT-TE",
+    "description": "Transfer Expected",
+    "short_description": "Expected"
+  },
+  {
+    "id": 7013,
+    "code": "IT-TR",
+    "description": "Transfer Received",
+    "short_description": "Received"
+  },
+  {
+    "id": 7014,
+    "code": "IT-C",
+    "description": "Transfer Complete",
+    "short_description": "Complete"
+  },
+  {
+    "id": 7015,
+    "code": "IT-TC",
+    "description": "Cancelled",
+    "short_description": "Cancelled"
+  },
+  {
+    "id": 7016,
+    "code": "IT-INR",
+    "description": "Items Not Received",
+    "short_description": "Not Received"
+  },
+  {
+    "id": 7017,
+    "code": "SO-PREP",
+    "description": "Preparing",
+    "short_description": "Preparing"
+  },
+  {
+    "id": 7018,
+    "code": "RW-D",
+    "description": "Draft Rework",
+    "short_description": "Draft"
+  },
+  {
+    "id": 7019,
+    "code": "RW-AE",
+    "description": "Awaiting Estimate",
+    "short_description": "Waiting Estimate"
+  },
+  {
+    "id": 7020,
+    "code": "RW-AA",
+    "description": "Awaiting Approval",
+    "short_description": "Waiting Approval"
+  },
+  {
+    "id": 7021,
+    "code": "RW-IP",
+    "description": "In Progress",
+    "short_description": "In Progress"
+  },
+  {
+    "id": 7022,
+    "code": "RW-C",
+    "description": "Completed",
+    "short_description": "Completed"
+  },
+  {
+    "id": 7023,
+    "code": "RW-CD",
+    "description": "Cancelled",
+    "short_description": "Cancelled"
+  },
+  {
+    "id": 7024,
+    "code": "SO-DFT",
+    "description": "Draft Order",
+    "short_description": "Draft"
+  },
+  {
+    "id": 7025,
+    "code": "CO-DFT",
+    "description": "Draft Custom Order",
+    "short_description": "Draft"
+  },
+  {
+    "id": 7026,
+    "code": "CO-OP",
+    "description": "Order Pending",
+    "short_description": "Pending"
+  },
+  {
+    "id": 7027,
+    "code": "CO-HO",
+    "description": "Held Order",
+    "short_description": "Held Order"
+  },
+  {
+    "id": 7028,
+    "code": "CO-AR",
+    "description": "Awaiting Response",
+    "short_description": "Waiting Response"
+  },
+  {
+    "id": 7029,
+    "code": "CO-AA",
+    "description": "Awaiting Approval",
+    "short_description": "Waiting Approval"
+  },
+  {
+    "id": 7030,
+    "code": "CO-BO",
+    "description": "Back Order",
+    "short_description": "Back Orders"
+  },
+  {
+    "id": 7031,
+    "code": "CO-IP",
+    "description": "In Progress",
+    "short_description": "In Progress"
+  },
+  {
+    "id": 7032,
+    "code": "CO-D",
+    "description": "Dispatched",
+    "short_description": "Dispatched"
+  },
+  {
+    "id": 7033,
+    "code": "CO-AC",
+    "description": "Awaiting Collection",
+    "short_description": "Awaiting Collection"
+  },
+  {
+    "id": 7034,
+    "code": "CO-DI",
+    "description": "Dispatch Issue",
+    "short_description": "Dispatch Issue"
+  },
+  {
+    "id": 7035,
+    "code": "CO-C",
+    "description": "Cancelled",
+    "short_description": "Cancelled"
+  },
+  {
+    "id": 7036,
+    "code": "RTN-RE",
+    "description": "Return Received",
+    "short_description": "Received"
+  },
+  {
+    "id": 7037,
+    "code": "RTN-AR",
+    "description": "Return Archived",
+    "short_description": "Archived"
+  },
+  {
+    "id": 7038,
+    "code": "CO-PCK",
+    "description": "Picking",
+    "short_description": "Picking"
+  },
+  {
+    "id": 7039,
+    "code": "SO-IDO",
+    "description": "Imported Dispatched Orders",
+    "short_description": ""
+  },
+  {
+    "id": 7040,
+    "code": "SO-IMP",
+    "description": "Order Importing",
+    "short_description": "Order Importing"
+  },
+  {
+    "id": 7041,
+    "code": "SO-WTBP",
+    "description": "Waiting to be Packed",
+    "short_description": "Waiting to be Packed"
+  },
+  {
+    "id": 7042,
+    "code": "CO-WTBP",
+    "description": "Waiting to be Packed",
+    "short_description": "Waiting to be Packed"
+  },
+  {
+    "id": 7043,
+    "code": "SO-WTBPICKED",
+    "description": "Waiting to be Picked",
+    "short_description": "Waiting to be Picked"
+  },
+  {
+    "id": 7044,
+    "code": "CO-WTBPICKED",
+    "description": "Waiting to be Picked",
+    "short_description": "Waiting to be Picked"
+  },
+  {
+    "id": 7045,
+    "code": "CO-AB",
+    "description": "Awaiting Booking",
+    "short_description": "Awaiting Booking"
+  },
+  {
+    "id": 7046,
+    "code": "IT-A",
+    "description": "Archived",
+    "short_description": "Archived"
+  },
+  {
+    "id": 7047,
+    "code": "RSPA",
+    "description": "Returned Stock Put Away",
+    "short_description": "Returned Stock"
+  },
+  {
+    "id": 7048,
+    "code": "SO-WTBC-PC",
+    "description": "Pre-Consignment Issue",
+    "short_description": "Pre-Consignment Issue"
+  },
+  {
+    "id": 7049,
+    "code": "SO-PC",
+    "description": "Pre-Consignment",
+    "short_description": "Pre-Consignment"
+  },
+  {
+    "id": 7050,
+    "code": "CO-A",
+    "description": "Approved",
+    "short_description": "Approved"
+  }
+]

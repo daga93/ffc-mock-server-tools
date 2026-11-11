@@ -1,0 +1,262 @@
+import hashlib
+import hmac
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+
+from ffc_mock import webhooks
+from ffc_mock.main import app
+from ffc_mock.state import state
+
+client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _reset():
+    state.reset()
+    yield
+
+
+def test_connection_and_submit_order():
+    assert client.get("/api/orders").status_code == 200
+    assert client.get("/").status_code == 200
+    r = client.post("/api/orders", json={"reference": "ORDER-42", "order_lines": [{"product_code": "SKU-001", "quantity": 2}]})
+    assert r.status_code == 200
+    # FFC gives the order its own reference and keeps the caller's in imported_reference.
+    assert r.json()["reference"].startswith("1000-") and r.json()["imported_reference"] == "ORDER-42"
+    oid = r.json()["id"]
+    order = client.get(f"/api/orders/{oid}").json()
+    assert "status" not in order
+    assert (order["status_id"], order["status_key"]) == (7006, "all_orders")  # SO-OP
+    page = client.get(f"/api/orders/{oid}/order_lines").json()
+    lines = page["data"]
+    assert page["paging_info"] == {"fetched": 1, "limit": 50, "offset": 0, "total": 1}
+    assert lines[0]["product_code"] == "SKU-001"
+    assert (lines[0]["quantity"], lines[0]["quantity_packed"]) == (2, 0)
+    assert "batches" not in lines[0]
+    assert client.get(f"/api/order_lines/{lines[0]['id']}/order_line_product_batches").json() == []
+    # submitted body is inspectable
+    assert client.get("/admin/requests").json()[-1]["path"] != ""
+
+
+def test_store_levels_paginate_and_filter():
+    client.put("/admin/stock", json=[{"product_id": 1001, "stock_store_id": 999, "available_stock": 7}])
+    p1 = client.get("/api/stores/100/store_product_stock_levels?offset=0&limit=2").json()["data"]
+    p2 = client.get("/api/stores/100/store_product_stock_levels?offset=2&limit=2").json()["data"]
+    assert len(p1) == 2 and len(p2) == 1
+    both = client.get("/api/products/1001/stock_at_store").json()["data"]
+    assert {s["stock_store_id"] for s in both} == {100, 999}
+
+
+def test_batches_zeroing_and_wrapping():
+    client.put("/admin/batches", json=[{"product_id": 1001, "stock_store_id": 100, "batch_reference": "LOT-A", "free_stock": 0}])
+    batches = client.get("/api/products/1001/stock_by_batch").json()
+    assert isinstance(batches, list)
+    assert next(b for b in batches if b["batch_reference"] == "LOT-A")["free_stock"] == 0
+    assert {b["stock_store_id"] for b in batches} == {100, 101}
+    client.patch("/admin/options", json={"stock_by_batch_wrapped": True})
+    assert "data" in client.get("/api/products/1001/stock_by_batch").json()
+
+
+def test_transfer_lines_batch_info_toggle():
+    url = "/api/inventory_transfers/100001/lines"
+    with_b = client.get(url, params={"include_batch_information": True}).json()["data"]
+    without = client.get(url).json()["data"]
+    assert "batch_reference" in with_b[0] and "batch_reference" not in without[0]
+    assert sum(ln["quantity"] for ln in with_b) == 100
+    assert client.get("/api/inventory_transfers/1").status_code == 404
+
+
+def test_failure_modes_and_times():
+    client.post("/admin/failures", json={"path": "/api/products/*/stock_by_batch", "mode": "status", "status_code": 404, "times": 1})
+    assert client.get("/api/products/1001/stock_by_batch").status_code == 404
+    assert client.get("/api/products/1001/stock_by_batch").status_code == 200  # rule self-removed
+
+    client.post("/admin/failures", json={"path": "/api/products/*/stock_at_store", "mode": "malformed_json"})
+    r = client.get("/api/products/1001/stock_at_store")
+    assert r.status_code == 200
+    with pytest.raises(ValueError):
+        r.json()
+
+
+def test_api_key_enforced(monkeypatch):
+    from ffc_mock.config import settings
+    monkeypatch.setattr(settings, "api_key", "secret")
+    assert client.get("/api/orders").status_code == 401
+    assert client.get("/api/orders", headers={"fulfilmentcrowd-api-key": "secret"}).status_code == 200
+
+
+def test_admin_token(monkeypatch):
+    from ffc_mock.config import settings
+    monkeypatch.setattr(settings, "admin_token", "tok")
+    assert client.get("/admin/state").status_code == 401
+    assert client.get("/admin/state", headers={"x-admin-token": "tok"}).status_code == 200
+
+
+@pytest.fixture
+def fake_app(monkeypatch):
+    received = []
+    receiver = FastAPI()
+
+    @receiver.api_route("/fulfillment/{p:path}", methods=["GET", "POST", "PUT", "PATCH"])
+    async def catch(p: str, request: Request):
+        received.append({"path": f"/fulfillment/{p}", "method": request.method, "query": dict(request.query_params),
+                         "headers": dict(request.headers), "body": (await request.body()).decode()})
+        return {"ok": True}
+
+    monkeypatch.setattr(webhooks, "make_client", lambda: httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=receiver), timeout=5))
+    return received
+
+
+def test_trigger_transfer_received_uses_sample_transfer(fake_app):
+    r = client.post("/trigger/inventory-transfer-received")
+    assert r.status_code == 200, r.text
+    assert fake_app[0]["path"] == "/fulfillment/stock/received"
+    payload = r.json()["payload"]
+    assert payload["id"] == 100001 and payload["status_key"] == "received_inventory_transfers"
+    assert payload["supplier_postcode"] == "00000"
+
+
+def test_trigger_unknown_transfer_registers_it_for_callbacks(fake_app):
+    client.post("/trigger/inventory-transfer-received", json={"transfer_id": 424242})
+    lines = client.get("/api/inventory_transfers/424242/lines").json()["data"]
+    assert len(lines) == 3
+
+
+def test_trigger_order_dispatched_syncs_state(fake_app):
+    oid = client.post("/api/orders", json={"reference": "ORDER-7", "order_lines": [{"product_code": "SKU-001", "quantity": 3}]}).json()["id"]
+    r = client.post("/trigger/order-dispatched")
+    payload = r.json()["payload"]
+    assert payload["id"] == oid
+    # Flat, like FFC's: no status code, no nested order, your reference in imported_reference.
+    assert "status" not in payload and "order" not in payload
+    assert (payload["status_id"], payload["status_key"]) == (7003, "dispatched_orders")
+    assert payload["imported_reference"] == "ORDER-7" and payload["date_dispatched"]
+    assert fake_app[0]["path"] == "/fulfillment/order/dispatched"
+    assert client.get(f"/api/orders/{oid}").json()["status_id"] == 7003
+    assert client.get("/api/statuses/7003").json()["code"] == "SO-D"
+    assert client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]["quantity_packed"] == 3
+    package = client.get(f"/api/orders/{oid}/packages").json()["data"][0]
+    assert package["tracking_number"] and package["quantity"] == 3.0
+
+
+def test_trigger_repeat_raw_and_custom(fake_app):
+    client.post("/trigger/inventory-transfer-received", json={"repeat": 2})
+    assert len(fake_app) == 2
+    client.post("/trigger/order-held", json={"raw_body": "{not json"})
+    assert fake_app[-1]["body"] == "{not json"
+    client.post("/trigger/custom/foo/bar", json={"overrides": {"x": 1}})
+    assert fake_app[-1]["path"] == "/fulfillment/foo/bar"
+
+
+def test_trigger_receiver_unreachable(monkeypatch):
+    monkeypatch.setattr(webhooks, "make_client", lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: (_ for _ in ()).throw(httpx.ConnectError("refused")))))
+    assert client.post("/trigger/order-dispatched").status_code == 502
+
+
+def test_trigger_receiver_timeout_is_distinguished(monkeypatch):
+    def boom(req):
+        raise httpx.ReadTimeout("slow")
+    monkeypatch.setattr(webhooks, "make_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(boom)))
+    r = client.post("/trigger/order-dispatched")
+    assert r.status_code == 504 and "still be processing" in r.json()["message"]
+
+
+def test_statuses():
+    statuses = client.get("/api/statuses").json()
+    assert isinstance(statuses, list) and len(statuses) == 50
+    assert client.get("/api/statuses/7032").json()["code"] == "CO-D"
+    assert client.get("/api/statuses/1").status_code == 404
+
+
+def test_partial_dispatch_keeps_packed_quantities(fake_app):
+    oid = client.post("/api/orders", json={"reference": "ORDER-10", "order_lines": [{"product_code": "SKU-001", "quantity": 5}]}).json()["id"]
+    line_id = client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]["id"]
+    client.patch(f"/admin/orders/{oid}", json={"line_quantities": {str(line_id): 3}})
+
+    r = client.post("/trigger/order-dispatched", json={"order_id": oid, "status_code": "SO-BO"})
+
+    assert r.json()["payload"]["status_id"] == 7001
+    line = client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]
+    assert (line["quantity"], line["quantity_packed"]) == (5, 3)
+    assert client.post("/trigger/order-dispatched", json={"status_code": "SO-NOPE"}).status_code == 400
+
+
+def test_order_event_without_a_submitted_order_makes_a_stub(fake_app):
+    r = client.post("/trigger/order-held", json={"overrides": {"imported_reference": "ORDER-00001"}})
+    payload = r.json()["payload"]
+    assert payload["imported_reference"] == "ORDER-00001"
+    assert (payload["status_key"], payload["hold_reason_id"]) == ("held_orders", 304)
+    assert client.get(f"/api/orders/{payload['id']}").json()["status_id"] == 7005
+
+
+def test_transfer_complete_is_one_line(fake_app):
+    payload = client.post("/trigger/inventory-transfer-complete").json()["payload"]
+    assert payload["inventory_transfer_id"] == 100001 and payload["product_code"] == "SKU-001"
+    assert "status_key" not in payload and payload["actual_receipt_date"]
+    assert client.get("/api/inventory_transfers/100001").json()["status_id"] == 7014  # IT-C
+
+
+def test_rework_completed_shape(fake_app):
+    payload = client.post("/trigger/rework-completed").json()["payload"]
+    assert list(payload) == ["id", "reference", "store_id", "date_created", "transaction_date",
+                             "status_key", "status_id", "description_of_rework", "estimate"]
+    assert (payload["status_key"], payload["description_of_rework"]) == ("rework_completed", "1000-50000001")
+
+
+def test_returns():
+    order = client.post("/api/orders", json={"reference": "ORDER-11", "store_id": 100, "order_lines": [
+        {"product_code": "SKU-001", "quantity": 2, "price": 10}, {"product_code": "SKU-002", "quantity": 1}]}).json()
+    ret = client.post("/admin/returns", json={"order_id": order["id"], "lines": [
+        {"product_code": "SKU-001", "quantity": 1, "damaged": True}]}).json()
+
+    listed = client.get("/api/returns", params={"store_id": 100}).json()
+    assert listed["paging_info"]["total"] == 1
+    header = listed["data"][0]
+    assert (header["order_id"], header["order_imported_reference"]) == (order["id"], "ORDER-11")
+    assert header["status_id"] == 7036  # RTN-RE
+    lines = client.get(f"/api/returns/{ret['header']['id']}/lines").json()["data"]
+    assert (lines[0]["product_code"], lines[0]["quantity"], lines[0]["price"], lines[0]["damaged"]) == ("SKU-001", 1, 10.0, True)
+    assert client.get(f"/api/orders/{order['id']}/returns").json()["data"][0]["id"] == header["id"]
+    assert client.get("/api/returns", params={"from_date": "2999-01-01"}).json()["data"] == []
+    client.patch(f"/admin/returns/{header['id']}", json={"status_code": "RSPA", "completed": True})
+    assert client.get(f"/api/returns/{header['id']}").json()["completed"] is True
+
+
+def test_webhook_signature_and_token(fake_app, monkeypatch):
+    from ffc_mock.config import settings
+    monkeypatch.setattr(settings, "webhook_token", "tok")
+    client.post("/trigger/inventory-transfer-received")
+    sent = fake_app[0]
+    assert sent["query"] == {"token": "tok"}
+    # FFC's format: uppercase hex without each byte's leading zero.
+    digest = hmac.new(settings.webhook_signing_key.encode(), sent["body"].encode(), hashlib.sha256).digest()
+    expected = "".join(f"{byte:X}" for byte in digest)
+    assert sent["headers"]["signature-hmac256"] == expected
+    assert sent["headers"]["content-type"] == "application/json; charset=utf-8"
+
+
+def test_part_ship_moves_the_shipped_part_to_a_new_order():
+    """The shipped part becomes a new order with the same
+    imported_reference; the rest stays on the original order, on back order."""
+    created = client.post("/api/orders", json={
+        "reference": "ORDER-99", "channel_id": 200, "store_id": 100,
+        "order_lines": [{"product_code": "SKU-003", "quantity": 5}],
+    }).json()
+    line = client.get(f"/api/orders/{created['id']}/order_lines").json()["data"][0]
+
+    part = client.post(f"/admin/orders/{created['id']}/part_ship",
+                       json={"line_quantities": {str(line["id"]): 3}}).json()
+
+    assert part["header"]["id"] != created["id"]
+    assert part["header"]["imported_reference"] == "ORDER-99"
+    assert part["header"]["reference"] != created["reference"]
+    assert [ln["quantity"] for ln in part["lines"]] == [3]
+    rest = client.get(f"/api/orders/{created['id']}/order_lines").json()["data"]
+    assert [ln["quantity"] for ln in rest] == [2]
+    found = client.get("/api/orders", params={"search_term": "ORDER-9"}).json()["data"]
+    assert {o["id"] for o in found} == {created["id"], part["header"]["id"]}
