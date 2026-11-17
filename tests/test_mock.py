@@ -260,3 +260,115 @@ def test_part_ship_moves_the_shipped_part_to_a_new_order():
     assert [ln["quantity"] for ln in rest] == [2]
     found = client.get("/api/orders", params={"search_term": "ORDER-9"}).json()["data"]
     assert {o["id"] for o in found} == {created["id"], part["header"]["id"]}
+
+
+# ---- web page (/ui) -----------------------------------------------------------
+
+def _ui_order(qty=5):
+    order = client.post("/api/orders", json={"reference": "TEST-1", "channel_id": 201, "store_id": 100,
+                                             "order_lines": [{"product_code": "SKU-001", "quantity": qty}]}).json()
+    return order["id"], client.get(f"/api/orders/{order['id']}/order_lines").json()["data"][0]["id"]
+
+
+def test_ui_lists_the_submitted_orders():
+    oid, _ = _ui_order()
+    page = client.get("/ui")
+    assert page.status_code == 200
+    assert "TEST-1" in page.text and f"/ui/orders/{oid}" in page.text
+    detail = client.get(f"/ui/orders/{oid}")
+    assert "SKU-001" in detail.text and "SO-OP" in detail.text
+
+
+def test_ui_dispatch_ships_the_quantities_entered(fake_app):
+    oid, line_id = _ui_order(5)
+
+    r = client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "3", "send": "1"}, follow_redirects=False)
+
+    assert r.status_code == 303
+    line = client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]
+    assert (line["quantity"], line["quantity_packed"]) == (5, 3)
+    assert client.get(f"/api/orders/{oid}").json()["status_id"] == 7003  # SO-D
+    assert fake_app[0]["path"] == "/fulfillment/order/dispatched"
+    assert '"id":%d' % oid in fake_app[0]["body"]
+    assert "the receiver answered 200" in client.get(r.headers["location"]).text
+
+
+def test_ui_part_ship_makes_a_new_order_and_leaves_the_rest_on_back_order(fake_app):
+    oid, line_id = _ui_order(5)
+
+    r = client.post(f"/ui/orders/{oid}/part_ship", data={f"qty_{line_id}": "2", "send": "1"}, follow_redirects=False)
+
+    part_id = int(r.headers["location"].split("/ui/orders/")[1].split("?")[0])
+    assert part_id != oid
+    assert client.get(f"/api/orders/{oid}").json()["status_id"] == 7001  # SO-BO
+    assert client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]["quantity"] == 3
+    assert client.get(f"/api/orders/{part_id}/order_lines").json()["data"][0]["quantity_packed"] == 2
+    assert '"id":%d' % part_id in fake_app[0]["body"]
+
+
+def test_ui_packs_into_the_packages_asked_for(fake_app):
+    oid, line_id = _ui_order(5)
+
+    client.post(f"/ui/orders/{oid}/dispatch",
+                data={f"qty_{line_id}": "5", "packages": "2", "no_first_tracking": "1", "send": "1"})
+
+    packages = client.get(f"/api/orders/{oid}/packages").json()["data"]
+    assert [p["quantity"] for p in packages] == [3.0, 2.0]
+    assert [p["tracking_number"] for p in packages] == [None, f"MOCK-TRK-{oid}-2"]
+    page = client.get(f"/ui/orders/{oid}").text
+    assert "no tracking number yet" in page and "one package per box" in page
+
+
+def test_ui_part_ship_packs_the_part(fake_app):
+    oid, line_id = _ui_order(5)
+
+    r = client.post(f"/ui/orders/{oid}/part_ship", data={f"qty_{line_id}": "3", "packages": "3"},
+                    follow_redirects=False)
+
+    part_id = int(r.headers["location"].split("/ui/orders/")[1].split("?")[0])
+    packages = client.get(f"/api/orders/{part_id}/packages").json()["data"]
+    assert [(p["quantity"], p["tracking_number"]) for p in packages] == [
+        (1.0, f"MOCK-TRK-{part_id}-{n}") for n in (1, 2, 3)]
+    assert client.get(f"/api/orders/{oid}/packages").json()["data"] == []
+
+
+def test_ui_dispatch_has_one_package_by_default(fake_app):
+    oid, line_id = _ui_order(2)
+
+    client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "2"})
+
+    packages = client.get(f"/api/orders/{oid}/packages").json()["data"]
+    assert [(p["quantity"], p["tracking_number"]) for p in packages] == [(2.0, f"MOCK-TRK-{oid}")]
+
+
+def test_ui_without_the_webhook_only_changes_the_status(fake_app):
+    oid, _ = _ui_order()
+
+    client.post(f"/ui/orders/{oid}/cancel", data={}, follow_redirects=False)
+
+    status_id = client.get(f"/api/orders/{oid}").json()["status_id"]
+    assert client.get(f"/api/statuses/{status_id}").json()["code"] == "SO-C"
+    assert fake_app == []
+
+
+def test_ui_asks_for_the_admin_token(monkeypatch):
+    from ffc_mock.config import settings
+    monkeypatch.setattr(settings, "admin_token", "tok")
+    assert client.get("/ui").status_code == 401
+    assert client.get("/ui", auth=("anyone", "nope")).status_code == 401
+    assert client.get("/ui", auth=("anyone", "tok")).status_code == 200
+
+
+def test_ui_changes_tell_the_page_to_refresh(fake_app):
+    before = client.get("/ui/changes").json()["version"]
+    oid, line_id = _ui_order()
+    after_order = client.get("/ui/changes").json()["version"]
+    assert after_order != before
+
+    client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "5", "send": "1"})
+
+    assert client.get("/ui/changes").json()["version"] != after_order
+    page = client.get(f"/ui/orders/{oid}").text
+    assert "History" in page and "HTTP 200" in page
+    assert "packed and shipped the order" in page  # what SO-D means at FFC
+    assert "HTTP 200" in client.get("/ui").text

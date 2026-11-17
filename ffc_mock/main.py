@@ -8,6 +8,7 @@ from .admin import admin, trigger
 from .config import settings
 from .failures import apply_failure
 from .state import now_iso, state
+from .ui import ui
 
 app = FastAPI(
     title="FulfilmentCrowd mock server",
@@ -15,7 +16,7 @@ app = FastAPI(
 )
 
 # Everything outside this list is "FFC surface": API-key checked, logged, failure-injectable.
-CONTROL_PREFIXES = ("/admin", "/trigger", "/docs", "/redoc", "/openapi.json")
+CONTROL_PREFIXES = ("/admin", "/trigger", "/ui", "/docs", "/redoc", "/openapi.json")
 
 
 @app.exception_handler(HTTPException)
@@ -64,3 +65,4 @@ for _path in settings.order_submit_paths:
     app.add_api_route(_path, api.submit_order, methods=["POST"], tags=["ffc"], name=f"submit_order {_path}")
 app.include_router(admin)
 app.include_router(trigger)
+app.include_router(ui)

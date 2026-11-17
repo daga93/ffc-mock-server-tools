@@ -296,7 +296,7 @@ class State:
         """FFC ships part of an order on back order: the
         part moves to a new order (new id and FFC reference, same
         imported_reference); the rest stays on the original order, on back
-        order. Each order shows its own share of the lines (D2)."""
+        order. Each order shows its own share of the lines."""
         new_id = next(self._order_ids)
         header = dict(order["header"], id=new_id, change_tag=change_tag(),
                       reference=f"1000-{next(self._references)}", date_created=now_iso())
@@ -363,14 +363,29 @@ class State:
             for ln in order["lines"]:
                 ln["quantity_packed"] = ln["quantity"]
         if not order["packages"]:
-            tracking = f"MOCK-TRK-{header['id']}"
+            self.set_packages(order, 1)
+
+    def set_packages(self, order: dict, count: int, first_without_tracking: bool = False) -> None:
+        """Pack what the order's lines say was packed into count boxes, each
+        with its own tracking number (FFC lists one package per box). With
+        first_without_tracking the first box has no number yet, as when FFC
+        adds the numbers one by one. A dispatch keeps the packages set here."""
+        header = order["header"]
+        count = max(1, count)
+        packed = int(sum(ln["quantity_packed"] for ln in order["lines"]))
+        base, extra = divmod(packed, count)
+        order["packages"] = []
+        for n in range(1, count + 1):
+            tracking = f"MOCK-TRK-{header['id']}" + (f"-{n}" if count > 1 else "")
+            if n == 1 and first_without_tracking:
+                tracking = None
             order["packages"].append({
                 "carrier_id": 300, "carrier_service_id": 301, "depth": 150.0, "height": 250.0,
                 "id": next(self._package_ids), "package_type_id": 303,
-                "package_value": header["total_order_value"],
-                "quantity": float(sum(ln["quantity_packed"] for ln in order["lines"])),
-                "sort_order": 1, "tracking_number": tracking,
-                "tracking_url": f"https://track.example.invalid/{tracking}",
+                "package_value": round(header["total_order_value"] / count, 2),
+                "quantity": float(base + (1 if n <= extra else 0)),
+                "sort_order": n, "tracking_number": tracking,
+                "tracking_url": f"https://track.example.invalid/{tracking}" if tracking else None,
                 "weight": 1000.0, "width": 200.0,
             })
 
