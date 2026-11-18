@@ -268,8 +268,21 @@ a kit's line as 0 packed).</li>
 <i>the first without a tracking number yet</i> to leave the first box without one.</li>
 <li><b>send the webhook</b>: untick to change the order at FFC without telling your app, as
 if the webhook got lost.</li>
+<li>To test an order changed at FFC after it was submitted, first use <b>Change the order at FFC</b>
+(below the ship buttons): add a line or replace a product, then ship.</li>
 </ul>
 </div>
+"""
+
+EDIT_HELP = """
+<dl class='help'>
+<dt>Add line / Replace product</dt>
+<dd>What someone at FFC does by hand on a submitted order: adds a product (e.g. a free sample or an extra item), or sends another product instead of the one ordered, with the line's quantity. The
+order then holds lines that weren't submitted. FFC sends no webhook for an edited order (its webhook
+events have none); the change shows when FFC dispatches the order. Then use a ship button above:
+the changed lines are filled in to ship as they are. FFC can't change an order it has dispatched or
+cancelled.</dd>
+</dl>
 """
 
 OTHER_HELP = """
@@ -375,8 +388,11 @@ def order_page(order_id: int, msg: str = ""):
             f"<td><input type='date' name='expiry_{ln['id']}' value='{escape(expiry)}' form='ship'></td>"
         )
 
+    def edited(ln):
+        return f"<br><span class='muted'>{escape(ln['edited_at_ffc'])}</span>" if ln.get("edited_at_ffc") else ""
+
     lines = "".join(
-        f"<tr><td>{escape(ln['product_code'])}</td><td>{escape(ln.get('product_description') or '')}</td>"
+        f"<tr><td>{escape(ln['product_code'])}{edited(ln)}</td><td>{escape(ln.get('product_description') or '')}</td>"
         f"<td>{ln['quantity']}</td><td>{ln['quantity_packed']}</td>"
         f"<td><input type='number' min='0' step='1' name='qty_{ln['id']}' value='{ln['quantity']}' form='ship'></td>"
         f"{batch_inputs(ln)}</tr>"
@@ -399,6 +415,24 @@ def order_page(order_id: int, msg: str = ""):
         for e in reversed(order.get("ui_events") or [])
     )
     note = STATUS_NOTES.get(status_code(h) or "", "")
+    line_options = "".join(
+        f"<option value='{ln['id']}'>{escape(ln['product_code'])} × {ln['quantity']}</option>"
+        for ln in order["lines"]
+    )
+    edit_forms = (
+        "<h2>Change the order at FFC</h2>"
+        f"<form class='inline' method='post' action='/ui/orders/{order_id}/add_line'>"
+        "Add <input name='code' placeholder='product code' size='14' required> × "
+        "<input type='number' name='quantity' min='1' step='1' value='1'> <button>Add line</button></form><br>"
+        + (
+            f"<form class='inline' method='post' action='/ui/orders/{order_id}/replace_product'>"
+            f"On the line <select name='line'>{line_options}</select> put "
+            "<input name='code' placeholder='product code' size='14' required> instead "
+            "<button>Replace product</button></form>"
+            if order["lines"] else ""
+        )
+        + EDIT_HELP
+    )
     return _page(f"FFC order {order_id}", (
         "<p><a href='/ui'>← all orders</a></p>"
         f"<h1>FFC order {order_id}</h1>"
@@ -425,6 +459,7 @@ def order_page(order_id: int, msg: str = ""):
         f"<button formaction='/ui/orders/{order_id}/dispatch'>Dispatch with these quantities (SO-D)</button> "
         f"<button formaction='/ui/orders/{order_id}/part_ship'>Ship these quantities as a new order, rest on back order</button>"
         "</form>" + SHIP_HELP
+        + edit_forms
         + "<h2>Other events</h2>" + status_buttons + OTHER_HELP
         + ("<h2>History</h2><table><tr><th>At (UTC)</th><th>Event</th><th>Status</th><th>Reply</th></tr>"
            + history + "</table>" if history else "")
@@ -466,6 +501,62 @@ async def part_ship(order_id: int, request: Request):
     part_id = part["header"]["id"]
     message = await _send("order-dispatched", part_id, "SO-D", "send" in form)
     return _back(part_id, f"Part of order {order_id} shipped as order {part_id}; {order_id} stays on back order.\n{message}")
+
+
+def _editable(order: dict) -> Optional[str]:
+    """Why FFC can't change the order any more, or None."""
+    code = status_code(order["header"]) or ""
+    if code.endswith("-D") or code.endswith("-C"):
+        return f"FFC can't change an order it has dispatched or cancelled ({code})."
+    return None
+
+
+def _product_code(form: dict[str, str]) -> str:
+    code = form.get("code", "").strip()
+    if not code or len(code) > 64:
+        raise HTTPException(400, "A product code is needed (up to 64 characters)")
+    return code
+
+
+@ui.post("/orders/{order_id}/add_line")
+async def add_line(order_id: int, request: Request):
+    order = _order_or_404(order_id)
+    if reason := _editable(order):
+        return _back(order_id, reason)
+    form = await _form(request)
+    code = _product_code(form)
+    raw = form.get("quantity", "").strip() or "1"
+    if not raw.isdigit() or int(raw) < 1:
+        raise HTTPException(400, f"Quantity: a whole number from 1, not {raw!r}")
+    state.add_line(order, code, int(raw))
+    _note(order, "line added at FFC", f"{code} × {raw}")
+    return _back(order_id, f"FFC added {code} × {raw} to order {order_id}. No webhook: FFC sends none "
+                           "for an edited order. Ship it with a button above.")
+
+
+@ui.post("/orders/{order_id}/replace_product")
+async def replace_product(order_id: int, request: Request):
+    order = _order_or_404(order_id)
+    if reason := _editable(order):
+        return _back(order_id, reason)
+    form = await _form(request)
+    code = _product_code(form)
+    line = next((ln for ln in order["lines"] if str(ln["id"]) == form.get("line", "")), None)
+    if line is None:
+        raise HTTPException(400, "No such line on this order")
+    was = line["product_code"]
+    state.replace_product(order, line, code)
+    _note(order, "product replaced at FFC", f"{was} → {code} × {line['quantity']}")
+    return _back(order_id, f"FFC put {code} on the line of {was} (× {line['quantity']}) in order {order_id}. "
+                           "No webhook: FFC sends none for an edited order. Ship it with a button above.")
+
+
+def _note(order: dict, event: str, detail: str) -> None:
+    """A change at FFC without a webhook, in the order's history."""
+    order.setdefault("ui_events", []).append(
+        {"at": now_iso(), "event": f"{event}: {detail}", "code": status_code(order["header"]) or "",
+         "reply": "no webhook"}
+    )
 
 
 @ui.post("/orders/{order_id}/{action}")

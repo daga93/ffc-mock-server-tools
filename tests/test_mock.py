@@ -393,6 +393,50 @@ def test_ui_asks_for_quantities_when_batches_are_several(fake_app):
     assert fake_app == []
 
 
+def test_ui_adds_a_line_at_ffc_without_a_webhook(fake_app):
+    oid, _line_id = _ui_order(2)
+
+    r = client.post(f"/ui/orders/{oid}/add_line", data={"code": " EXTRA-001 ", "quantity": "4"}, follow_redirects=False)
+
+    assert r.status_code == 303
+    lines = client.get(f"/api/orders/{oid}/order_lines").json()["data"]
+    assert [(ln["product_code"], ln["quantity"]) for ln in lines] == [("SKU-001", 2), ("EXTRA-001", 4)]
+    assert "edited_at_ffc" not in lines[1]
+    assert client.get(f"/api/orders/{oid}").json()["quantity"] == 6.0
+    assert fake_app == []
+    page = client.get(f"/ui/orders/{oid}").text
+    assert "added at FFC" in page and "line added at FFC: EXTRA-001 × 4" in page
+
+    # Shipped as it now is: the added line goes too.
+    client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{ln['id']}": str(ln["quantity"]) for ln in lines})
+    packed = client.get(f"/api/orders/{oid}/order_lines").json()["data"]
+    assert [ln["quantity_packed"] for ln in packed] == [2, 4]
+
+
+def test_ui_replaces_a_product_at_ffc(fake_app):
+    oid, line_id = _ui_order(3)
+
+    client.post(f"/ui/orders/{oid}/replace_product", data={"line": str(line_id), "code": "SKU-002"})
+
+    line = client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]
+    assert (line["id"], line["product_code"], line["quantity"]) == (line_id, "SKU-002", 3)
+    assert line["product_id"] == client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]["product_id"] != 0
+    assert fake_app == []
+    assert "replaced SKU-001 at FFC" in client.get(f"/ui/orders/{oid}").text
+
+
+def test_ui_cant_change_an_order_ffc_dispatched(fake_app):
+    oid, line_id = _ui_order(1)
+    client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "1"})
+
+    r = client.post(f"/ui/orders/{oid}/add_line", data={"code": "EXTRA-001", "quantity": "1"})
+
+    assert "can't change an order it has dispatched" in r.text
+    assert len(client.get(f"/api/orders/{oid}/order_lines").json()["data"]) == 1
+    open_order, _ = _ui_order(1)
+    assert client.post(f"/ui/orders/{open_order}/add_line", data={"code": "", "quantity": "1"}).status_code == 400
+
+
 def test_ui_refuses_an_expiry_that_is_not_a_date(fake_app):
     oid, line_id = _ui_order(1)
 

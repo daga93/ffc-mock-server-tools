@@ -237,21 +237,11 @@ class State:
         reference ("1000-…") and keeps the one sent  in
         imported_reference."""
         order_id = order_id or next(self._order_ids)
-        lines = []
-        for sort_order, ol in enumerate(body.get("order_lines") or [], 1):
-            code = ol.get("product_code", "")
-            quantity = int(ol.get("quantity") or 0)
-            price = float(ol.get("price") or 0)
-            lines.append({
-                "id": next(self._line_ids), "change_tag": change_tag(),
-                "discount_surcharge_type": "discount_percentage", "line_level": 0,
-                "line_tax": 0.0, "line_value": round(price * quantity, 2), "order_id": order_id,
-                "price": price, "product_code": code, "product_cost": 0.0,
-                "product_description": f"Mock product {code}",
-                "product_id": self.product_id_for(code), "quantity": quantity,
-                "quantity_packed": 0, "reserved_quantity": quantity, "sort_order": sort_order,
-                "batches": [],  # internal: served by /order_line_product_batches
-            })
+        lines = [
+            self._new_line(order_id, ol.get("product_code", ""), int(ol.get("quantity") or 0),
+                           float(ol.get("price") or 0), sort_order)
+            for sort_order, ol in enumerate(body.get("order_lines") or [], 1)
+        ]
         quantity = float(sum(ln["quantity"] for ln in lines))
         header: dict[str, Any] = {
             "id": order_id,
@@ -291,6 +281,48 @@ class State:
         order = {"header": header, "packages": [], "lines": lines, "submitted_body": body}
         self.orders[order_id] = order
         return order
+
+    def _new_line(self, order_id: int, code: str, quantity: int, price: float, sort_order: int) -> dict:
+        return {
+            "id": next(self._line_ids), "change_tag": change_tag(),
+            "discount_surcharge_type": "discount_percentage", "line_level": 0,
+            "line_tax": 0.0, "line_value": round(price * quantity, 2), "order_id": order_id,
+            "price": price, "product_code": code, "product_cost": 0.0,
+            "product_description": f"Mock product {code}",
+            "product_id": self.product_id_for(code), "quantity": quantity,
+            "quantity_packed": 0, "reserved_quantity": quantity, "sort_order": sort_order,
+            "batches": [],  # internal: served by /order_line_product_batches
+        }
+
+    def _order_totals(self, order: dict) -> None:
+        header = order["header"]
+        header.update(
+            quantity=float(sum(ln["quantity"] for ln in order["lines"])),
+            reserved_quantity=float(sum(ln["reserved_quantity"] for ln in order["lines"])),
+            total_order_value=round(sum(ln["line_value"] for ln in order["lines"]), 2),
+            change_tag=change_tag(),
+        )
+
+    def add_line(self, order: dict, code: str, quantity: int, price: float = 0.0) -> dict:
+        """Someone at FFC adds a line to a submitted order (FFC's portal):
+        the order then holds a product that wasn't submitted. FFC has no webhook
+        for an edited order."""
+        sort_order = max((ln["sort_order"] for ln in order["lines"]), default=0) + 1
+        line = self._new_line(order["header"]["id"], code, quantity, price, sort_order)
+        line["edited_at_ffc"] = "added at FFC"  # internal, for the page
+        order["lines"].append(line)
+        self._order_totals(order)
+        return line
+
+    def replace_product(self, order: dict, line: dict, code: str) -> None:
+        """Someone at FFC puts another product on a line of a submitted order, keeping its quantity."""
+        was = line["product_code"]
+        line.update(
+            product_code=code, product_id=self.product_id_for(code),
+            product_description=f"Mock product {code}", change_tag=change_tag(), batches=[],
+            edited_at_ffc=f"replaced {was} at FFC",
+        )
+        self._order_totals(order)
 
     def part_ship(self, order: dict, line_quantities: dict[int, int]) -> dict:
         """FFC ships part of an order on back order: the

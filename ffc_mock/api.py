@@ -8,7 +8,7 @@ from .state import RETURN_REASONS, STATUS_BY_ID, STATUSES, state
 
 router = APIRouter(prefix="/api", tags=["ffc"])
 
-INTERNAL_LINE_KEYS = {"batches"}
+INTERNAL_LINE_KEYS = {"batches", "edited_at_ffc"}
 
 
 def _not_found(what: str):
