@@ -341,6 +341,45 @@ def test_ui_dispatch_has_one_package_by_default(fake_app):
     assert [(p["quantity"], p["tracking_number"]) for p in packages] == [(2.0, f"MOCK-TRK-{oid}")]
 
 
+def test_ui_dispatch_lists_the_batch_entered(fake_app):
+    oid, line_id = _ui_order(3)
+
+    client.post(f"/ui/orders/{oid}/dispatch",
+                data={f"qty_{line_id}": "3", f"batch_{line_id}": " LOT-X ", f"expiry_{line_id}": "2027-05-01"})
+
+    batches = client.get(f"/api/order_lines/{line_id}/order_line_product_batches").json()
+    assert [(b["batch_reference"], b["batch_quantity"], b["expiry_date"], b["order_line_id"]) for b in batches] == [
+        ("LOT-X", 3, "2027-05-01T00:00:00", line_id)]
+    page = client.get(f"/ui/orders/{oid}").text
+    assert "value='LOT-X'" in page and "value='2027-05-01'" in page
+
+    client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "3", f"batch_{line_id}": ""})
+    assert client.get(f"/api/order_lines/{line_id}/order_line_product_batches").json() == []
+
+
+def test_ui_part_ship_lists_the_batch_on_the_part(fake_app):
+    oid, line_id = _ui_order(5)
+
+    r = client.post(f"/ui/orders/{oid}/part_ship", data={f"qty_{line_id}": "2", f"batch_{line_id}": "LOT-P"},
+                    follow_redirects=False)
+
+    part_id = int(r.headers["location"].split("/ui/orders/")[1].split("?")[0])
+    part_line = client.get(f"/api/orders/{part_id}/order_lines").json()["data"][0]["id"]
+    batches = client.get(f"/api/order_lines/{part_line}/order_line_product_batches").json()
+    assert [(b["batch_reference"], b["batch_quantity"]) for b in batches] == [("LOT-P", 2)]
+    assert batches[0]["expiry_date"].endswith("T00:00:00")
+
+
+def test_ui_refuses_an_expiry_that_is_not_a_date(fake_app):
+    oid, line_id = _ui_order(1)
+
+    r = client.post(f"/ui/orders/{oid}/dispatch",
+                    data={f"qty_{line_id}": "1", f"batch_{line_id}": "LOT-X", f"expiry_{line_id}": "soon"})
+
+    assert r.status_code == 400
+    assert fake_app == []
+
+
 def test_ui_without_the_webhook_only_changes_the_status(fake_app):
     oid, _ = _ui_order()
 

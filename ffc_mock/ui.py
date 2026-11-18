@@ -7,7 +7,9 @@ the page when the mock's orders change. With MOCK_ADMIN_TOKEN set, the browser
 asks for a login: any user name, the token as password.
 """
 import hashlib
+import itertools
 import json
+import re
 import secrets
 from html import escape
 from typing import Optional
@@ -20,7 +22,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from . import webhooks
 from .config import settings
-from .state import STATUS_BY_CODE, now_iso, state, status_code
+from .state import STATUS_BY_CODE, in_days, now_iso, state, status_code
 
 _basic = HTTPBasic(auto_error=False)
 
@@ -147,6 +149,36 @@ def _pack(order: dict, form: dict[str, str]) -> None:
     state.set_packages(order, count, first_without_tracking="no_first_tracking" in form)
 
 
+_batch_ids = itertools.count(70_000_001)
+
+
+def _batches(order: dict, form: dict[str, str]) -> dict[int, Optional[tuple[str, str]]]:
+    """Per line: (batch reference, expiry date) entered, or None when the
+    batch field is empty."""
+    batches = {}
+    for line in order["lines"]:
+        reference = form.get(f"batch_{line['id']}", "").strip()
+        expiry = form.get(f"expiry_{line['id']}", "").strip()
+        if expiry and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expiry):
+            raise HTTPException(400, f"Expiry of {line['product_code']}: a date (YYYY-MM-DD), not {expiry!r}")
+        batches[line["id"]] = (reference, expiry) if reference else None
+    return batches
+
+
+def _set_batch(line: dict, batch: Optional[tuple[str, str]]) -> None:
+    """The batch FFC picked the line from, as /order_line_product_batches
+    lists it, for its packed quantity. None: no batch."""
+    if not batch:
+        line["batches"] = []
+        return
+    reference, expiry = batch
+    line["batches"] = [{
+        "id": next(_batch_ids), "order_line_id": line["id"], "product_identification_id": None,
+        "batch_reference": reference, "batch_quantity": int(line["quantity_packed"]),
+        "expiry_date": f"{expiry}T00:00:00" if expiry else in_days(365),
+    }]
+
+
 def _packages(order: dict) -> str:
     if not order["packages"]:
         return "none yet (made at the dispatch)"
@@ -171,6 +203,10 @@ stock arrives; FFC then dispatches this order with the rest.</dd>
 <dt>Packages</dt>
 <dd>How many boxes FFC packs the shipment in. FFC lists one package per box, each with its own
 tracking number, and can list a box before it has a number.</dd>
+<dt>Batch / expiry</dt>
+<dd>The batch (lot) FFC picked the line from, and its expiry date (empty: a year from now). FFC lists
+it on the order line's batches; it picks the batch itself, as a regular order can't ask for one.
+Empty batch: the line has none listed.</dd>
 </dl>
 """
 
@@ -268,10 +304,20 @@ def orders_page():
 def order_page(order_id: int, msg: str = ""):
     order = _order_or_404(order_id)
     h = order["header"]
+    def batch_inputs(ln):
+        current = (ln.get("batches") or [{}])[0]
+        expiry = (current.get("expiry_date") or "")[:10]
+        return (
+            f"<td><input name='batch_{ln['id']}' value='{escape(current.get('batch_reference') or '')}' "
+            "size='14' placeholder='e.g. LOT-A' form='ship'></td>"
+            f"<td><input type='date' name='expiry_{ln['id']}' value='{escape(expiry)}' form='ship'></td>"
+        )
+
     lines = "".join(
         f"<tr><td>{escape(ln['product_code'])}</td><td>{escape(ln.get('product_description') or '')}</td>"
         f"<td>{ln['quantity']}</td><td>{ln['quantity_packed']}</td>"
-        f"<td><input type='number' min='0' step='1' name='qty_{ln['id']}' value='{ln['quantity']}' form='ship'></td></tr>"
+        f"<td><input type='number' min='0' step='1' name='qty_{ln['id']}' value='{ln['quantity']}' form='ship'></td>"
+        f"{batch_inputs(ln)}</tr>"
         for ln in order["lines"]
     )
     related = [
@@ -308,7 +354,8 @@ def order_page(order_id: int, msg: str = ""):
         "<h2>Lines</h2>"
         "<p class='muted'>Quantity to ship: what FFC packs of each line, which can be less or more "
         "than ordered. FFC reports a kit's line as 0 packed.</p>"
-        "<table><tr><th>Product</th><th>Description</th><th>Ordered</th><th>Packed</th><th>Quantity to ship</th></tr>"
+        "<table><tr><th>Product</th><th>Description</th><th>Ordered</th><th>Packed</th><th>Quantity to ship</th>"
+        "<th>Batch (lot)</th><th>Expiry</th></tr>"
         + lines + "</table>"
         f"<form id='ship' method='post'>{send_box}<br>"
         "<label>Packages <input type='number' min='1' max='20' step='1' name='packages' value='1'></label> "
@@ -330,8 +377,10 @@ async def dispatch(order_id: int, request: Request):
     order = _order_or_404(order_id)
     form = await _form(request)
     quantities = _quantities(order, form)
+    batches = _batches(order, form)
     for line in order["lines"]:
         line["quantity_packed"] = quantities[line["id"]]
+        _set_batch(line, batches[line["id"]])
     order["packed_set"] = True
     _pack(order, form)
     return _back(order_id, await _send("order-dispatched", order_id, "SO-D", "send" in form))
@@ -344,9 +393,13 @@ async def part_ship(order_id: int, request: Request):
     quantities = _quantities(order, form)
     if not any(quantities.values()):
         return _back(order_id, "Nothing to ship: enter a quantity on at least one line.")
+    batches = _batches(order, form)
+    # The part's lines come in the order of the lines it ships from.
+    shipped_batches = [batches[ln["id"]] for ln in order["lines"] if quantities.get(ln["id"])]
     part = state.part_ship(order, quantities)
-    for line in part["lines"]:
+    for line, batch in zip(part["lines"], shipped_batches):
         line["quantity_packed"] = line["quantity"]
+        _set_batch(line, batch)
     part["packed_set"] = True
     _pack(part, form)
     part_id = part["header"]["id"]
