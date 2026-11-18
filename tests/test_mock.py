@@ -381,6 +381,7 @@ def test_ui_ships_a_line_from_two_batches(fake_app):
         ("LOT-A", 2, "2027-05-01T00:00:00"), ("LOT-B", 1, "2028-01-31T00:00:00")]
     page = client.get(f"/ui/orders/{oid}").text
     assert "value='LOT-A:2:2027-05-01, LOT-B:1:2028-01-31'" in page
+    assert "How to fill in" in page and "<code>LOT-A:2, LOT-B:1</code>" in page
 
 
 def test_ui_asks_for_quantities_when_batches_are_several(fake_app):

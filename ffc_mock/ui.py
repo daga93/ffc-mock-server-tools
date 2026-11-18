@@ -71,6 +71,9 @@ form.inline { display: inline-block; margin-right: .5rem; }
 button { margin: .2rem 0; }
 #changed { background: #e7f0ff; border: 1px solid #8ab4f8; padding: .4rem .8rem; }
 dl.help { max-width: 52rem; font-size: .9rem; color: #444; }
+.howto { max-width: 52rem; font-size: .9rem; background: #f6f8fa; border: 1px solid #d0d7de; padding: .5rem .8rem; margin: .5rem 0; }
+.howto ul { margin: .3rem 0; padding-left: 1.3rem; }
+code { background: #eef; padding: 0 .2rem; }
 dl.help dt { font-weight: 600; margin-top: .6rem; }
 dl.help dd { margin-left: 1rem; }
 """
@@ -244,6 +247,31 @@ the rest of the packed quantity. Empty: the line has none listed.</dd>
 </dl>
 """
 
+# Above the lines: how to fill them in.
+HOW_TO = """
+<div class='howto'>
+<b>How to fill in</b>, then click one of the ship buttons below the lines:
+<ul>
+<li><b>Quantity to ship</b>: what FFC packs of the line. As ordered, or less, more, or 0 (FFC reports
+a kit's line as 0 packed).</li>
+<li><b>Batch (lot)</b>, plain text:
+  <ul>
+  <li>one batch for the whole line: <code>LOT-A</code></li>
+  <li>several batches: <code>LOT-A:2, LOT-B:1</code> (batch:quantity, separated by commas); the
+  quantities should add up to the quantity to ship</li>
+  <li>a batch with its own expiry: <code>LOT-A:2:2027-05-01</code> (batch:quantity:YYYY-MM-DD)</li>
+  <li>one batch may leave out its quantity: <code>LOT-A:2, LOT-B</code> gives LOT-B the rest</li>
+  <li>empty: no batch listed for the line</li>
+  </ul></li>
+<li><b>Expiry</b>: for the batches without their own; empty: a year from now.</li>
+<li><b>Packages</b> (under the lines): how many boxes, each with its own tracking number. Tick
+<i>the first without a tracking number yet</i> to leave the first box without one.</li>
+<li><b>send the webhook</b>: untick to change the order at FFC without telling your app, as
+if the webhook got lost.</li>
+</ul>
+</div>
+"""
+
 OTHER_HELP = """
 <dl class='help'>
 <dt>Accept (SO-OP)</dt><dd>FFC accepts the order for picking and sends Order Accepted.</dd>
@@ -342,7 +370,8 @@ def order_page(order_id: int, msg: str = ""):
         text, expiry = _batch_text(ln)
         return (
             f"<td><input name='batch_{ln['id']}' value='{escape(text)}' "
-            "size='26' placeholder='LOT-A  or  LOT-A:2, LOT-B:1' form='ship'></td>"
+            "size='26' placeholder='LOT-A  or  LOT-A:2, LOT-B:1' form='ship' "
+            "title='One batch: LOT-A. Several: LOT-A:2, LOT-B:1. With its own expiry: LOT-A:2:2027-05-01'></td>"
             f"<td><input type='date' name='expiry_{ln['id']}' value='{escape(expiry)}' form='ship'></td>"
         )
 
@@ -385,9 +414,8 @@ def order_page(order_id: int, msg: str = ""):
         f"<tr><th>Other orders of this reference</th><td>{related_links}</td></tr>"
         "</table>"
         "<h2>Lines</h2>"
-        "<p class='muted'>Quantity to ship: what FFC packs of each line, which can be less or more "
-        "than ordered. FFC reports a kit's line as 0 packed.</p>"
-        "<table><tr><th>Product</th><th>Description</th><th>Ordered</th><th>Packed</th><th>Quantity to ship</th>"
+        + HOW_TO
+        + "<table><tr><th>Product</th><th>Description</th><th>Ordered</th><th>Packed</th><th>Quantity to ship</th>"
         "<th>Batch (lot)</th><th>Expiry</th></tr>"
         + lines + "</table>"
         f"<form id='ship' method='post'>{send_box}<br>"
