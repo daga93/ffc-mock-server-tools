@@ -152,31 +152,63 @@ def _pack(order: dict, form: dict[str, str]) -> None:
 _batch_ids = itertools.count(70_000_001)
 
 
-def _batches(order: dict, form: dict[str, str]) -> dict[int, Optional[tuple[str, str]]]:
-    """Per line: (batch reference, expiry date) entered, or None when the
-    batch field is empty."""
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+Batch = tuple[str, Optional[int], str]  # reference, quantity (None: the rest), expiry date or ""
+
+
+def _batches(order: dict, form: dict[str, str]) -> dict[int, list[Batch]]:
+    """Per line, the batches entered: "LOT-A" (all of the line), or several
+    as "LOT-A:2, LOT-B:1", each optionally with its expiry, "LOT-A:2:2027-05-01".
+    The Expiry field is for those without their own. Empty: none."""
     batches = {}
     for line in order["lines"]:
-        reference = form.get(f"batch_{line['id']}", "").strip()
-        expiry = form.get(f"expiry_{line['id']}", "").strip()
-        if expiry and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expiry):
-            raise HTTPException(400, f"Expiry of {line['product_code']}: a date (YYYY-MM-DD), not {expiry!r}")
-        batches[line["id"]] = (reference, expiry) if reference else None
+        code = line["product_code"]
+        default_expiry = form.get(f"expiry_{line['id']}", "").strip()
+        if default_expiry and not DATE.fullmatch(default_expiry):
+            raise HTTPException(400, f"Expiry of {code}: a date (YYYY-MM-DD), not {default_expiry!r}")
+        entries = []
+        for raw in re.split(r"[,;]", form.get(f"batch_{line['id']}", "")):
+            if not raw.strip():
+                continue
+            parts = [p.strip() for p in raw.split(":")]
+            if len(parts) > 3 or not parts[0]:
+                raise HTTPException(400, f"Batch of {code}: LOT, LOT:quantity or LOT:quantity:YYYY-MM-DD, not {raw.strip()!r}")
+            reference, quantity, expiry = parts[0], (parts[1] if len(parts) > 1 else ""), (parts[2] if len(parts) > 2 else "")
+            if quantity and not quantity.isdigit():
+                raise HTTPException(400, f"Batch {reference} of {code}: the quantity is a whole number, not {quantity!r}")
+            if expiry and not DATE.fullmatch(expiry):
+                raise HTTPException(400, f"Batch {reference} of {code}: the expiry is a date (YYYY-MM-DD), not {expiry!r}")
+            entries.append((reference, int(quantity) if quantity else None, expiry or default_expiry))
+        if sum(1 for _ref, qty, _exp in entries if qty is None) > 1:
+            raise HTTPException(400, f"Batches of {code}: give each one its quantity, e.g. LOT-A:2, LOT-B:1")
+        batches[line["id"]] = entries
     return batches
 
 
-def _set_batch(line: dict, batch: Optional[tuple[str, str]]) -> None:
-    """The batch FFC picked the line from, as /order_line_product_batches
-    lists it, for its packed quantity. None: no batch."""
-    if not batch:
-        line["batches"] = []
-        return
-    reference, expiry = batch
+def _set_batch(line: dict, batches: list[Batch]) -> None:
+    """The batches FFC picked the line from, as /order_line_product_batches
+    lists them. A batch without a quantity gets what the others leave of the
+    packed quantity."""
+    given = sum(qty for _ref, qty, _exp in batches if qty is not None)
+    rest = max(0, int(line["quantity_packed"]) - given)
     line["batches"] = [{
         "id": next(_batch_ids), "order_line_id": line["id"], "product_identification_id": None,
-        "batch_reference": reference, "batch_quantity": int(line["quantity_packed"]),
+        "batch_reference": reference, "batch_quantity": rest if qty is None else qty,
         "expiry_date": f"{expiry}T00:00:00" if expiry else in_days(365),
-    }]
+    } for reference, qty, expiry in batches]
+
+
+def _batch_text(line: dict) -> tuple[str, str]:
+    """The line's batches as the Batch field takes them, and the Expiry
+    field's value (one batch: its expiry there)."""
+    batches = line.get("batches") or []
+    if len(batches) == 1:
+        return batches[0]["batch_reference"], (batches[0].get("expiry_date") or "")[:10]
+    return ", ".join(
+        f"{b['batch_reference']}:{b['batch_quantity']}:{(b.get('expiry_date') or '')[:10]}".rstrip(":")
+        for b in batches
+    ), ""
 
 
 def _packages(order: dict) -> str:
@@ -204,9 +236,11 @@ stock arrives; FFC then dispatches this order with the rest.</dd>
 <dd>How many boxes FFC packs the shipment in. FFC lists one package per box, each with its own
 tracking number, and can list a box before it has a number.</dd>
 <dt>Batch / expiry</dt>
-<dd>The batch (lot) FFC picked the line from, and its expiry date (empty: a year from now). FFC lists
-it on the order line's batches; it picks the batch itself, as a regular order can't ask for one.
-Empty batch: the line has none listed.</dd>
+<dd>The batch (lot) FFC picked the line from, and its expiry date (empty: a year from now). FFC picks
+the batch itself, as a regular order can't ask for one, and can ship one line from several batches:
+it lists each on the order line's batches with its quantity. Several here: <code>LOT-A:2, LOT-B:1</code>,
+each optionally with its own expiry, <code>LOT-A:2:2027-05-01</code>. A batch without a quantity gets
+the rest of the packed quantity. Empty: the line has none listed.</dd>
 </dl>
 """
 
@@ -305,11 +339,10 @@ def order_page(order_id: int, msg: str = ""):
     order = _order_or_404(order_id)
     h = order["header"]
     def batch_inputs(ln):
-        current = (ln.get("batches") or [{}])[0]
-        expiry = (current.get("expiry_date") or "")[:10]
+        text, expiry = _batch_text(ln)
         return (
-            f"<td><input name='batch_{ln['id']}' value='{escape(current.get('batch_reference') or '')}' "
-            "size='14' placeholder='e.g. LOT-A' form='ship'></td>"
+            f"<td><input name='batch_{ln['id']}' value='{escape(text)}' "
+            "size='26' placeholder='LOT-A  or  LOT-A:2, LOT-B:1' form='ship'></td>"
             f"<td><input type='date' name='expiry_{ln['id']}' value='{escape(expiry)}' form='ship'></td>"
         )
 

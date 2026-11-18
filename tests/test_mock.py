@@ -370,6 +370,28 @@ def test_ui_part_ship_lists_the_batch_on_the_part(fake_app):
     assert batches[0]["expiry_date"].endswith("T00:00:00")
 
 
+def test_ui_ships_a_line_from_two_batches(fake_app):
+    oid, line_id = _ui_order(3)
+
+    client.post(f"/ui/orders/{oid}/dispatch", data={
+        f"qty_{line_id}": "3", f"batch_{line_id}": "LOT-A:2:2027-05-01, LOT-B", f"expiry_{line_id}": "2028-01-31"})
+
+    batches = client.get(f"/api/order_lines/{line_id}/order_line_product_batches").json()
+    assert [(b["batch_reference"], b["batch_quantity"], b["expiry_date"]) for b in batches] == [
+        ("LOT-A", 2, "2027-05-01T00:00:00"), ("LOT-B", 1, "2028-01-31T00:00:00")]
+    page = client.get(f"/ui/orders/{oid}").text
+    assert "value='LOT-A:2:2027-05-01, LOT-B:1:2028-01-31'" in page
+
+
+def test_ui_asks_for_quantities_when_batches_are_several(fake_app):
+    oid, line_id = _ui_order(3)
+
+    for text in ("LOT-A, LOT-B", "LOT-A:two", "LOT-A:1:soon", "LOT-A:1:2027-01-01:x"):
+        r = client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "3", f"batch_{line_id}": text})
+        assert r.status_code == 400, text
+    assert fake_app == []
+
+
 def test_ui_refuses_an_expiry_that_is_not_a_date(fake_app):
     oid, line_id = _ui_order(1)
 
