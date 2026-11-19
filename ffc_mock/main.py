@@ -8,7 +8,7 @@ from .admin import admin, trigger
 from .config import settings
 from .failures import apply_failure
 from .state import now_iso, state
-from .ui import ui
+from .ui import error_page, ui
 
 app = FastAPI(
     title="FulfilmentCrowd mock server",
@@ -20,7 +20,11 @@ CONTROL_PREFIXES = ("/admin", "/trigger", "/ui", "/docs", "/redoc", "/openapi.js
 
 
 @app.exception_handler(HTTPException)
-async def http_exc(_: Request, exc: HTTPException):
+async def http_exc(request: Request, exc: HTTPException):
+    # The web page's forms get a page back, not FFC's JSON (the login keeps
+    # its challenge).
+    if request.url.path.startswith("/ui") and exc.status_code != 401 and not isinstance(exc.detail, dict):
+        return error_page(request.url.path, str(exc.detail), exc.status_code)
     detail = exc.detail if isinstance(exc.detail, dict) else {"message": exc.detail}
     return JSONResponse(detail, status_code=exc.status_code, headers=exc.headers)
 

@@ -326,7 +326,8 @@ def test_ui_refuses_an_expiry_without_a_batch(fake_app):
     r = client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "3", f"expiry_{line_id}": "2027-05-01"})
 
     assert r.status_code == 400
-    assert "without a batch" in r.text
+    assert r.headers["content-type"].startswith("text/html")
+    assert "without a batch" in r.text and "Back to the form" in r.text and f"/ui/orders/{oid}" in r.text
     assert client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]["quantity_packed"] == 0
 
 

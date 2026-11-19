@@ -108,6 +108,23 @@ def _page(title: str, body: str) -> HTMLResponse:
     )
 
 
+def error_page(path: str, message: str, status: int) -> HTMLResponse:
+    """A form on the page FFC refused: why, and the way back. The browser's
+    Back keeps what was typed; the order link shows it as saved."""
+    match = re.match(r"/ui/orders/(\d+)", path)
+    order_link = (
+        f" &middot; <a href='/ui/orders/{match.group(1)}'>Order {match.group(1)}, as saved</a>" if match else ""
+    )
+    return HTMLResponse(
+        f"<!doctype html><html><head><meta charset='utf-8'><title>Not done</title>"
+        f"<style>{STYLE}</style></head><body><h1>Not done</h1>"
+        f"<p class='msg bad'>{escape(message)}</p>"
+        "<p><a href='#' onclick='history.back(); return false'>&larr; Back to the form, with what you typed</a>"
+        f"{order_link}</p></body></html>",
+        status_code=status,
+    )
+
+
 def _status(header: dict) -> str:
     code = status_code(header) or "?"
     label = STATUS_BY_CODE.get(code, {}).get("description", "")
