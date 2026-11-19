@@ -306,6 +306,30 @@ def test_ui_part_ship_makes_a_new_order_and_leaves_the_rest_on_back_order(fake_a
     assert '"id":%d' % part_id in fake_app[0]["body"]
 
 
+def test_ui_part_ship_can_report_more_than_ordered(fake_app):
+    oid, line_id = _ui_order(3)
+
+    r = client.post(f"/ui/orders/{oid}/part_ship", data={f"qty_{line_id}": "5", f"batch_{line_id}": "LOT-P"},
+                    follow_redirects=False)
+
+    part_id = int(r.headers["location"].split("/ui/orders/")[1].split("?")[0])
+    line = client.get(f"/api/orders/{part_id}/order_lines").json()["data"][0]
+    assert (line["quantity"], line["quantity_packed"]) == (3, 5)
+    batches = client.get(f"/api/order_lines/{line['id']}/order_line_product_batches").json()
+    assert [(b["batch_reference"], b["batch_quantity"]) for b in batches] == [("LOT-P", 5)]
+    assert client.get(f"/api/orders/{oid}/order_lines").json()["data"] == []
+
+
+def test_ui_refuses_an_expiry_without_a_batch(fake_app):
+    oid, line_id = _ui_order(3)
+
+    r = client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "3", f"expiry_{line_id}": "2027-05-01"})
+
+    assert r.status_code == 400
+    assert "without a batch" in r.text
+    assert client.get(f"/api/orders/{oid}/order_lines").json()["data"][0]["quantity_packed"] == 0
+
+
 def test_ui_packs_into_the_packages_asked_for(fake_app):
     oid, line_id = _ui_order(5)
 

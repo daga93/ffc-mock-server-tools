@@ -183,6 +183,9 @@ def _batches(order: dict, form: dict[str, str]) -> dict[int, list[Batch]]:
             if expiry and not DATE.fullmatch(expiry):
                 raise HTTPException(400, f"Batch {reference} of {code}: the expiry is a date (YYYY-MM-DD), not {expiry!r}")
             entries.append((reference, int(quantity) if quantity else None, expiry or default_expiry))
+        if default_expiry and not entries:
+            raise HTTPException(400, f"Expiry of {code} without a batch: FFC lists an expiry only with its batch. "
+                                     "Enter the batch, or clear the expiry.")
         if sum(1 for _ref, qty, _exp in entries if qty is None) > 1:
             raise HTTPException(400, f"Batches of {code}: give each one its quantity, e.g. LOT-A:2, LOT-B:1")
         batches[line["id"]] = entries
@@ -234,7 +237,8 @@ Dispatched.</dd>
 <dd>FFC ships what it has of an order that is short of stock. The part it ships moves to a
 <b>new</b> FFC order (new FFC id and FFC reference, same reference of yours), which is dispatched and
 sends its own Order Dispatched. The rest stays on <b>this</b> order, on back order (SO-BO), until the
-stock arrives; FFC then dispatches this order with the rest.</dd>
+stock arrives; FFC then dispatches this order with the rest. A quantity above the ordered one: the
+new order holds the whole line, and FFC reports packing more than it holds.</dd>
 <dt>Packages</dt>
 <dd>How many boxes FFC packs the shipment in. FFC lists one package per box, each with its own
 tracking number, and can list a box before it has a number.</dd>
@@ -261,9 +265,10 @@ a kit's line as 0 packed).</li>
   quantities should add up to the quantity to ship</li>
   <li>a batch with its own expiry: <code>LOT-A:2:2027-05-01</code> (batch:quantity:YYYY-MM-DD)</li>
   <li>one batch may leave out its quantity: <code>LOT-A:2, LOT-B</code> gives LOT-B the rest</li>
-  <li>empty: no batch listed for the line</li>
+  <li>empty: no batch listed for the line, as for a product FFC doesn't keep by batch (FFC lists one
+  for every product it does)</li>
   </ul></li>
-<li><b>Expiry</b>: for the batches without their own; empty: a year from now.</li>
+<li><b>Expiry</b>: for the batches without their own; empty: a year from now. Only with a batch.</li>
 <li><b>Packages</b> (under the lines): how many boxes, each with its own tracking number. Tick
 <i>the first without a tracking number yet</i> to leave the first box without one.</li>
 <li><b>send the webhook</b>: untick to change the order at FFC without telling your app, as
@@ -490,11 +495,13 @@ async def part_ship(order_id: int, request: Request):
     if not any(quantities.values()):
         return _back(order_id, "Nothing to ship: enter a quantity on at least one line.")
     batches = _batches(order, form)
-    # The part's lines come in the order of the lines it ships from.
-    shipped_batches = [batches[ln["id"]] for ln in order["lines"] if quantities.get(ln["id"])]
+    # The part's lines come in the order of the lines it ships from. Each
+    # takes at most the line's quantity from this order; what FFC packed can
+    # be more.
+    shipped = [(quantities[ln["id"]], batches[ln["id"]]) for ln in order["lines"] if quantities.get(ln["id"])]
     part = state.part_ship(order, quantities)
-    for line, batch in zip(part["lines"], shipped_batches):
-        line["quantity_packed"] = line["quantity"]
+    for line, (packed, batch) in zip(part["lines"], shipped):
+        line["quantity_packed"] = packed
         _set_batch(line, batch)
     part["packed_set"] = True
     _pack(part, form)

@@ -328,7 +328,9 @@ class State:
         """FFC ships part of an order on back order: the
         part moves to a new order (new id and FFC reference, same
         imported_reference); the rest stays on the original order, on back
-        order. Each order shows its own share of the lines."""
+        order. Each order shows its own share of the lines: a line moves at
+        most its quantity (line_quantities can say more, which the caller
+        reports as packed)."""
         new_id = next(self._order_ids)
         header = dict(order["header"], id=new_id, change_tag=change_tag(),
                       reference=f"1000-{next(self._references)}", date_created=now_iso())
