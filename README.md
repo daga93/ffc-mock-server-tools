@@ -4,7 +4,7 @@ A mock of the [FulfilmentCrowd](https://www.fulfilmentcrowd.dev/) (FFC) API, for
 testing an integration without a sandbox account. It answers the REST calls, keeps state, fails on
 demand and sends signed webhooks to your application.
 
-> Unofficial project, not affiliated with or endorsed by FulfilmentCrowd. All sample data is made up.
+> Unofficial project, not affiliated with or endorsed by FulfilmentCrowd. All sample data is made up. This is only help tool - make sure data structures ore same.
 
 <p>
   <a href="docs/ui-orders.png"><img src="docs/ui-orders.png" width="49%" align="top" alt="Order list in the web page"></a>
