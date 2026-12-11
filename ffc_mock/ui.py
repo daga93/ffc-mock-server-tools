@@ -291,7 +291,7 @@ a kit's line as 0 packed).</li>
 <li><b>send the webhook</b>: untick to change the order at FFC without telling your app, as
 if the webhook got lost.</li>
 <li>To test an order changed at FFC after it was submitted, first use <b>Change the order at FFC</b>
-(below the ship buttons): add a line or replace a product, then ship.</li>
+(below the ship buttons): add a line, replace a product or cancel a line, then ship.</li>
 </ul>
 </div>
 """
@@ -304,6 +304,10 @@ order then holds lines that weren't submitted. FFC sends no webhook for an edite
 events have none); the change shows when FFC dispatches the order. Then use a ship button above:
 the changed lines are filled in to ship as they are. FFC can't change an order it has dispatched or
 cancelled.</dd>
+<dt>Cancel line</dt>
+<dd>Someone at FFC cancels one line, e.g. a product FFC doesn't have, and the rest of the order ships.
+FFC's API then lists the order without that line (it deletes it, leaving a gap in the line ids),
+and sends no webhook. To cancel the only line, cancel the order (below).</dd>
 </dl>
 """
 
@@ -450,7 +454,10 @@ def order_page(order_id: int, msg: str = ""):
             f"<form class='inline' method='post' action='/ui/orders/{order_id}/replace_product'>"
             f"On the line <select name='line'>{line_options}</select> put "
             "<input name='code' placeholder='product code' size='14' required> instead "
-            "<button>Replace product</button></form>"
+            "<button>Replace product</button></form><br>"
+            f"<form class='inline' method='post' action='/ui/orders/{order_id}/cancel_line'>"
+            f"Cancel the line <select name='line'>{line_options}</select> "
+            "<button>Cancel line</button></form>"
             if order["lines"] else ""
         )
         + EDIT_HELP
@@ -573,6 +580,24 @@ async def replace_product(order_id: int, request: Request):
     _note(order, "product replaced at FFC", f"{was} → {code} × {line['quantity']}")
     return _back(order_id, f"FFC put {code} on the line of {was} (× {line['quantity']}) in order {order_id}. "
                            "No webhook: FFC sends none for an edited order. Ship it with a button above.")
+
+
+@ui.post("/orders/{order_id}/cancel_line")
+async def cancel_line(order_id: int, request: Request):
+    order = _order_or_404(order_id)
+    if reason := _editable(order):
+        return _back(order_id, reason)
+    form = await _form(request)
+    line = next((ln for ln in order["lines"] if str(ln["id"]) == form.get("line", "")), None)
+    if line is None:
+        raise HTTPException(400, "No such line on this order")
+    if len(order["lines"]) == 1:
+        return _back(order_id, "That is the order's only line: cancel the order instead (Cancel / reject).")
+    state.cancel_line(order, line)
+    _note(order, "line cancelled at FFC", f"{line['product_code']} × {line['quantity']}")
+    return _back(order_id, f"FFC cancelled the line {line['product_code']} × {line['quantity']} of order "
+                           f"{order_id}: its API no longer lists it. No webhook: FFC sends none for an "
+                           "edited order. Ship the rest with a button above.")
 
 
 def _note(order: dict, event: str, detail: str) -> None:

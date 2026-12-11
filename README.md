@@ -86,7 +86,8 @@ expiry per line and a number of packages, then pick what the warehouse does:
 - **Part-ship:** the shipped part becomes a new order with the same reference, the rest stays on
   back order;
 - **Accept, hold, cancel**;
-- **Add a line** or **replace a product** (no webhook, the change ships with the next dispatch).
+- **Add a line**, **replace a product** or **cancel a line** (no webhook, the change ships with the
+  next dispatch; a cancelled line disappears from the order's lines, as at FFC).
 
 Each action sends the matching webhook unless you untick it (a lost webhook). The page keeps a
 history per order with your application's answers and refreshes when orders change.

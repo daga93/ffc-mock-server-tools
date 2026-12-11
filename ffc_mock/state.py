@@ -324,6 +324,13 @@ class State:
         )
         self._order_totals(order)
 
+    def cancel_line(self, order: dict, line: dict) -> None:
+        """Someone at FFC cancels a line of a submitted order (e.g. a product
+        FFC doesn't have): FFC's API deletes the line from the order's lines,
+        leaving a gap in the line ids."""
+        order["lines"].remove(line)
+        self._order_totals(order)
+
     def part_ship(self, order: dict, line_quantities: dict[int, int]) -> dict:
         """FFC ships part of an order on back order: the
         part moves to a new order (new id and FFC reference, same

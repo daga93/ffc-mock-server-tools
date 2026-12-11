@@ -450,6 +450,26 @@ def test_ui_replaces_a_product_at_ffc(fake_app):
     assert "replaced SKU-001 at FFC" in client.get(f"/ui/orders/{oid}").text
 
 
+def test_ui_cancels_a_line_at_ffc_and_the_api_drops_it(fake_app):
+    oid, line_id = _ui_order(2)
+    client.post(f"/ui/orders/{oid}/add_line", data={"code": "EXTRA-001", "quantity": "4"})
+    lines = client.get(f"/api/orders/{oid}/order_lines").json()["data"]
+
+    r = client.post(f"/ui/orders/{oid}/cancel_line", data={"line": str(line_id)}, follow_redirects=False)
+
+    assert r.status_code == 303
+    left = client.get(f"/api/orders/{oid}/order_lines").json()["data"]
+    assert [(ln["id"], ln["product_code"]) for ln in left] == [(lines[1]["id"], "EXTRA-001")]
+    assert client.get(f"/api/orders/{oid}").json()["quantity"] == 4.0
+    assert fake_app == []
+    assert "line cancelled at FFC: SKU-001 × 2" in client.get(f"/ui/orders/{oid}").text
+
+    # The only line left: the order is cancelled instead, not the line.
+    r = client.post(f"/ui/orders/{oid}/cancel_line", data={"line": str(lines[1]["id"])})
+    assert "only line" in r.text
+    assert len(client.get(f"/api/orders/{oid}/order_lines").json()["data"]) == 1
+
+
 def test_ui_cant_change_an_order_ffc_dispatched(fake_app):
     oid, line_id = _ui_order(1)
     client.post(f"/ui/orders/{oid}/dispatch", data={f"qty_{line_id}": "1"})
